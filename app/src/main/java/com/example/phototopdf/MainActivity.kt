@@ -2,6 +2,8 @@ package com.example.phototopdf
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.graphics.*
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
@@ -35,15 +37,40 @@ import java.util.concurrent.atomic.AtomicLong
 data class Item(val id: Long, val uri: Uri, val rot: Int = 0)
 
 class MainActivity : ComponentActivity() {
+    private var incoming by mutableStateOf<List<Uri>>(emptyList())
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme { App() } }
+        if (savedInstanceState == null) incoming = sharedUris(intent)
+        setContent { MaterialTheme { App(incoming) { incoming = emptyList() } } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        incoming = sharedUris(intent)
+    }
+}
+
+@Suppress("DEPRECATION")
+fun sharedUris(i: Intent?): List<Uri> {
+    if (i == null) return emptyList()
+    val t33 = Build.VERSION.SDK_INT >= 33
+    return when (i.action) {
+        Intent.ACTION_SEND -> listOfNotNull(
+            if (t33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            else i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+        )
+        Intent.ACTION_SEND_MULTIPLE ->
+            (if (t33) i.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            else i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)) ?: emptyList<Uri>()
+        else -> emptyList()
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun App() {
+fun App(incoming: List<Uri>, onConsumed: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val items = remember { mutableStateListOf<Item>() }
@@ -70,6 +97,22 @@ fun App() {
                 busy = false
                 snack.showSnackbar(if (ok) "PDF збережено" else "Помилка збереження")
             }
+        }
+    }
+
+    LaunchedEffect(incoming) {
+        if (incoming.isNotEmpty()) {
+            val copies = withContext(Dispatchers.IO) {
+                incoming.mapNotNull { u ->
+                    runCatching {
+                        val f = File(ctx.cacheDir, "share_${System.nanoTime()}.jpg")
+                        ctx.contentResolver.openInputStream(u)!!.use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+                        Uri.fromFile(f)
+                    }.getOrNull()
+                }
+            }
+            copies.forEach { items.add(Item(idGen.incrementAndGet(), it)) }
+            onConsumed()
         }
     }
 
